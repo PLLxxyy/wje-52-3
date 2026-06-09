@@ -1,6 +1,7 @@
+import { useRef, useState, useEffect } from 'react';
 import { useAppStore } from '@/store/useAppStore';
 import { getIcon } from '@/components/icons';
-import { ChevronDown, ChevronRight, Lock, Loader, CheckCircle } from 'lucide-react';
+import { ChevronDown, ChevronRight, Lock, Loader, CheckCircle, AlertCircle } from 'lucide-react';
 import type { Sport, SkillNode, SkillStatus, SkillCategory } from '@/types';
 
 interface SkillMapProps {
@@ -8,13 +9,20 @@ interface SkillMapProps {
 }
 
 export default function SkillMap({ sport }: SkillMapProps) {
-  const { updateSkillStatus, toggleCategoryCollapse, getCategoryProgress } = useAppStore();
+  const { updateSkillStatus, toggleCategoryCollapse, getCategoryProgress, areSkillDependenciesMet } = useAppStore();
 
   const handleStatusClick = (
     categoryId: string,
     skillId: string,
     currentStatus: SkillStatus
   ) => {
+    const skill = sport.categories.flatMap(c => c.skills).find(s => s.id === skillId);
+    if (!skill) return;
+
+    if (currentStatus === 'locked' && !areSkillDependenciesMet(sport.id, skill)) {
+      return;
+    }
+
     const statusCycle: SkillStatus[] = ['locked', 'in-progress', 'mastered'];
     const currentIndex = statusCycle.indexOf(currentStatus);
     const nextStatus = statusCycle[(currentIndex + 1) % statusCycle.length];
@@ -45,6 +53,14 @@ interface SkillCategorySectionProps {
   onStatusClick: (categoryId: string, skillId: string, status: SkillStatus) => void;
 }
 
+interface SkillPosition {
+  id: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
 function SkillCategorySection({
   sport,
   category,
@@ -53,6 +69,119 @@ function SkillCategorySection({
   onStatusClick,
 }: SkillCategorySectionProps) {
   const CatIcon = getIcon(category.icon);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [skillPositions, setSkillPositions] = useState<Map<string, SkillPosition>>(new Map());
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const { areSkillDependenciesMet } = useAppStore();
+
+  useEffect(() => {
+    if (category.collapsed) return;
+
+    const updatePositions = () => {
+      if (!containerRef.current) return;
+      const containerRect = containerRef.current.getBoundingClientRect();
+      const positions = new Map<string, SkillPosition>();
+
+      cardRefs.current.forEach((el, id) => {
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          positions.set(id, {
+            id,
+            top: rect.top - containerRect.top,
+            left: rect.left - containerRect.left,
+            width: rect.width,
+            height: rect.height,
+          });
+        }
+      });
+
+      setSkillPositions(positions);
+    };
+
+    const timer = setTimeout(updatePositions, 100);
+    window.addEventListener('resize', updatePositions);
+
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('resize', updatePositions);
+    };
+  }, [category.collapsed, category.skills.length]);
+
+  const renderDependencyLines = () => {
+    if (category.collapsed || skillPositions.size === 0) return null;
+
+    const lines: JSX.Element[] = [];
+    const containerRect = containerRef.current?.getBoundingClientRect();
+    if (!containerRect) return null;
+
+    category.skills.forEach((skill) => {
+      if (!skill.dependencies) return;
+
+      skill.dependencies.forEach((depId) => {
+        const fromPos = skillPositions.get(depId);
+        const toPos = skillPositions.get(skill.id);
+
+        if (fromPos && toPos) {
+          const fromSkill = category.skills.find(s => s.id === depId);
+          const isDepMet = fromSkill?.status === 'mastered';
+
+          const fromX = fromPos.left + fromPos.width / 2;
+          const fromY = fromPos.top + fromPos.height;
+          const toX = toPos.left + toPos.width / 2;
+          const toY = toPos.top;
+
+          const midY = (fromY + toY) / 2;
+
+          const path = `M ${fromX} ${fromY} C ${fromX} ${midY}, ${toX} ${midY}, ${toX} ${toY}`;
+
+          lines.push(
+            <path
+              key={`${depId}-${skill.id}`}
+              d={path}
+              fill="none"
+              stroke={isDepMet ? sport.color : '#475569'}
+              strokeWidth="2"
+              strokeDasharray={isDepMet ? 'none' : '6,4'}
+              opacity={isDepMet ? 0.6 : 0.4}
+            />
+          );
+
+          const arrowX = toX;
+          const arrowY = toY - 4;
+          lines.push(
+            <polygon
+              key={`arrow-${depId}-${skill.id}`}
+              points={`${arrowX},${arrowY} ${arrowX - 5},${arrowY - 8} ${arrowX + 5},${arrowY - 8}`}
+              fill={isDepMet ? sport.color : '#475569'}
+              opacity={isDepMet ? 0.6 : 0.4}
+            />
+          );
+        }
+      });
+    });
+
+    return (
+      <svg
+        className="absolute inset-0 pointer-events-none"
+        style={{ width: containerRect.width, height: containerRect.height }}
+      >
+        <defs>
+          <marker
+            id="arrowhead"
+            markerWidth="10"
+            markerHeight="7"
+            refX="9"
+            refY="3.5"
+            orient="auto"
+          >
+            <polygon points="0 0, 10 3.5, 0 7" fill={sport.color} />
+          </marker>
+        </defs>
+        {lines}
+      </svg>
+    );
+  };
 
   return (
     <div className="bg-slate-800/50 rounded-2xl overflow-hidden border border-slate-700">
@@ -97,16 +226,45 @@ function SkillCategorySection({
       </button>
 
       {!category.collapsed && (
-        <div className="px-5 pb-5">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {category.skills.map((skill) => (
-              <SkillNodeCard
-                key={skill.id}
-                sport={sport}
-                skill={skill}
-                onStatusClick={() => onStatusClick(category.id, skill.id, skill.status)}
-              />
-            ))}
+        <div className="px-5 pb-5 relative" ref={containerRef}>
+          {renderDependencyLines()}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 relative z-10">
+            {category.skills.map((skill, index) => {
+              const depsMet = areSkillDependenciesMet(sport.id, skill);
+              const isLocked = skill.status === 'locked' && !depsMet;
+
+              return (
+                <div
+                  key={skill.id}
+                  ref={(el) => {
+                    if (el) {
+                      cardRefs.current.set(skill.id, el);
+                    } else {
+                      cardRefs.current.delete(skill.id);
+                    }
+                  }}
+                  className="relative"
+                  style={{
+                    marginTop: index > 0 && skill.dependencies && skill.dependencies.length > 0 ? '24px' : '0',
+                  }}
+                >
+                  <SkillNodeCard
+                    sport={sport}
+                    skill={skill}
+                    disabled={isLocked}
+                    onStatusClick={() => onStatusClick(category.id, skill.id, skill.status)}
+                  />
+                  {isLocked && skill.dependencies && skill.dependencies.length > 0 && (
+                    <div className="absolute -top-5 left-0 right-0 flex justify-center">
+                      <div className="flex items-center gap-1 text-xs text-slate-500 bg-slate-800/80 px-2 py-1 rounded-full">
+                        <AlertCircle className="w-3 h-3" />
+                        <span>需先完成前置技能</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -117,10 +275,11 @@ function SkillCategorySection({
 interface SkillNodeCardProps {
   sport: Sport;
   skill: SkillNode;
+  disabled: boolean;
   onStatusClick: () => void;
 }
 
-function SkillNodeCard({ sport, skill, onStatusClick }: SkillNodeCardProps) {
+function SkillNodeCard({ sport, skill, disabled, onStatusClick }: SkillNodeCardProps) {
   const getStatusConfig = (status: SkillStatus) => {
     switch (status) {
       case 'locked':
@@ -159,7 +318,12 @@ function SkillNodeCard({ sport, skill, onStatusClick }: SkillNodeCardProps) {
   return (
     <button
       onClick={onStatusClick}
-      className={`group relative p-4 rounded-xl border-2 ${config.bgClass} ${config.borderClass} hover:border-opacity-60 transition-all duration-200 text-left`}
+      disabled={disabled}
+      className={`group relative p-4 rounded-xl border-2 ${config.bgClass} ${config.borderClass} transition-all duration-200 text-left w-full ${
+        disabled
+          ? 'opacity-50 cursor-not-allowed'
+          : 'hover:border-opacity-60 cursor-pointer'
+      }`}
       style={{
         boxShadow: skill.status === 'mastered' ? `0 0 20px -5px ${sport.color}40` : 'none',
       }}
@@ -193,7 +357,9 @@ function SkillNodeCard({ sport, skill, onStatusClick }: SkillNodeCardProps) {
         </div>
       </div>
 
-      <div className="absolute inset-0 rounded-xl opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none bg-gradient-to-br from-white/5 to-transparent" />
+      {!disabled && (
+        <div className="absolute inset-0 rounded-xl opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none bg-gradient-to-br from-white/5 to-transparent" />
+      )}
     </button>
   );
 }

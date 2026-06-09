@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { Sport, TrainingRecord, Achievement, AppView, SkillStatus, SkillCategory } from '@/types';
+import type { Sport, TrainingRecord, Achievement, AppView, SkillStatus, SkillCategory, SkillNode } from '@/types';
 import { defaultSports } from '@/data/sports';
 import { achievementDefinitions } from '@/data/achievements';
 
@@ -25,6 +25,8 @@ interface AppState {
   getSportRecords: (sportId: string) => TrainingRecord[];
   getProgressPercentage: (sport: Sport) => number;
   getCategoryProgress: (category: SkillCategory) => number;
+  areSkillDependenciesMet: (sportId: string, skill: SkillNode) => boolean;
+  getSkillById: (sportId: string, skillId: string) => SkillNode | undefined;
   resetAllData: () => void;
 }
 
@@ -53,7 +55,35 @@ export const useAppStore = create<AppState>()(
         set((state) => ({ sports: [...state.sports, newSport] }));
       },
 
+      getSkillById: (sportId, skillId) => {
+        const state = get();
+        const sport = state.sports.find((s) => s.id === sportId);
+        if (!sport) return undefined;
+        for (const cat of sport.categories) {
+          const skill = cat.skills.find((s) => s.id === skillId);
+          if (skill) return skill;
+        }
+        return undefined;
+      },
+
+      areSkillDependenciesMet: (sportId, skill) => {
+        if (!skill.dependencies || skill.dependencies.length === 0) return true;
+        const state = get();
+        return skill.dependencies.every((depId) => {
+          const depSkill = state.getSkillById(sportId, depId);
+          return depSkill && depSkill.status === 'mastered';
+        });
+      },
+
       updateSkillStatus: (sportId, categoryId, skillId, status) => {
+        const state = get();
+        const skill = state.getSkillById(sportId, skillId);
+        if (!skill) return;
+
+        if (status !== 'locked' && !state.areSkillDependenciesMet(sportId, skill)) {
+          return;
+        }
+
         set((state) => {
           const updatedSports = state.sports.map((sport) => {
             if (sport.id !== sportId) return sport;
@@ -63,9 +93,9 @@ export const useAppStore = create<AppState>()(
                 if (cat.id !== categoryId) return cat;
                 return {
                   ...cat,
-                  skills: cat.skills.map((skill) => {
-                    if (skill.id !== skillId) return skill;
-                    return { ...skill, status };
+                  skills: cat.skills.map((s) => {
+                    if (s.id !== skillId) return s;
+                    return { ...s, status };
                   }),
                 };
               }),
